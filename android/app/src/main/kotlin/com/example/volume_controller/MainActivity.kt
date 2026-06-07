@@ -75,12 +75,22 @@ class MainActivity : FlutterActivity() {
                     eventSink = events
                     volumeReceiver = object : BroadcastReceiver() {
                         override fun onReceive(context: Context?, intent: Intent?) {
-                            val map = mapOf(
+                            val map = mutableMapOf<String, Any?>(
                                 "music" to intent?.getFloatExtra("music", 0f),
+                                "call" to intent?.getFloatExtra("call", 0f),
                                 "ring" to intent?.getFloatExtra("ring", 0f),
                                 "alarm" to intent?.getFloatExtra("alarm", 0f),
                                 "notification" to intent?.getFloatExtra("notification", 0f),
-                                "brightness" to intent?.getFloatExtra("brightness", 0f)
+                                "brightness" to intent?.getFloatExtra("brightness", 0f),
+                                "brightness_auto_mode" to intent?.getBooleanExtra("brightness_auto_mode", false),
+                                "media_enabled" to intent?.getBooleanExtra("media_enabled", false),
+                                "call_enabled" to intent?.getBooleanExtra("call_enabled", false),
+                                "ring_enabled" to intent?.getBooleanExtra("ring_enabled", false),
+                                "alarm_enabled" to intent?.getBooleanExtra("alarm_enabled", false),
+                                "notif_enabled" to intent?.getBooleanExtra("notif_enabled", false),
+                                "brightness_enabled" to intent?.getBooleanExtra("brightness_enabled", false),
+                                "bt_startup_enabled" to intent?.getBooleanExtra("bt_startup_enabled", false),
+                                "bt_continuous_enabled" to intent?.getBooleanExtra("bt_continuous_enabled", false)
                             )
                             eventSink?.success(map)
                         }

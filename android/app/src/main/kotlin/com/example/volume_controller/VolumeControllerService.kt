@@ -5,14 +5,13 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothA2dp
 import android.database.ContentObserver
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -28,8 +27,14 @@ class VolumeControllerService : AccessibilityService() {
 
     private val CHANNEL_ID = "VolumeControllerChannel"
     private val NOTIFICATION_ID = 1
+    private val TAG = "VolumeController"
 
     @Volatile private var isEnforcing = false
+
+    // Bluetooth Stage A — startup protection flag
+    @Volatile private var btStartupActive = false
+    private val startupHandler = Handler(Looper.getMainLooper())
+    private val startupRunnable = Runnable { btStartupActive = false }
 
     private lateinit var audioManager: AudioManager
     private lateinit var settingsObserver: SettingsObserver
@@ -44,22 +49,23 @@ class VolumeControllerService : AccessibilityService() {
             Settings.System.CONTENT_URI, true, settingsObserver
         )
 
-        val filter = IntentFilter().apply {
+        val actionFilter = IntentFilter().apply {
             addAction("ACTION_TOGGLE_MEDIA_LOCK")
             addAction("ACTION_TOGGLE_RING_LOCK")
-            addAction("ACTION_TOGGLE_BT_LOCK")
+            addAction("ACTION_TOGGLE_BT_CONTINUOUS_LOCK")
         }
-        
+
         val btFilter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(Intent.ACTION_HEADSET_PLUG)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(actionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(actionReceiver, actionFilter, Context.RECEIVER_NOT_EXPORTED)
             registerReceiver(btReceiver, btFilter, Context.RECEIVER_EXPORTED)
         } else {
-            registerReceiver(actionReceiver, filter)
+            registerReceiver(actionReceiver, actionFilter)
             registerReceiver(btReceiver, btFilter)
         }
 
@@ -92,7 +98,12 @@ class VolumeControllerService : AccessibilityService() {
         contentResolver.unregisterContentObserver(settingsObserver)
         unregisterReceiver(actionReceiver)
         unregisterReceiver(btReceiver)
+        startupHandler.removeCallbacks(startupRunnable)
     }
+
+    // ------------------------------------------------------------------
+    // Notification
+    // ------------------------------------------------------------------
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -108,9 +119,10 @@ class VolumeControllerService : AccessibilityService() {
 
     private fun buildNotification(): Notification {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-        val mediaLocked = prefs.getBoolean("flutter.media_lock_enabled", false)
-        val ringLocked = prefs.getBoolean("flutter.ring_lock_enabled", false)
-        val btLocked = prefs.getBoolean("flutter.bt_lock_enabled", false)
+
+        val mediaEnabled = prefs.getBoolean("flutter.media_vol_enabled", false)
+        val ringEnabled = prefs.getBoolean("flutter.ring_vol_enabled", false)
+        val btContEnabled = prefs.getBoolean("flutter.bt_continuous_enabled", false)
 
         val mediaIntent = Intent("ACTION_TOGGLE_MEDIA_LOCK").apply { `package` = packageName }
         val mediaPendingIntent = PendingIntent.getBroadcast(
@@ -121,8 +133,8 @@ class VolumeControllerService : AccessibilityService() {
         val ringPendingIntent = PendingIntent.getBroadcast(
             this, 1, ringIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        
-        val btIntent = Intent("ACTION_TOGGLE_BT_LOCK").apply { `package` = packageName }
+
+        val btIntent = Intent("ACTION_TOGGLE_BT_CONTINUOUS_LOCK").apply { `package` = packageName }
         val btPendingIntent = PendingIntent.getBroadcast(
             this, 2, btIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -134,12 +146,24 @@ class VolumeControllerService : AccessibilityService() {
         }
 
         return builder
-            .setContentTitle("Volume Controller Active")
-            .setContentText("Locks are monitoring in background")
+            .setContentTitle("Volume Guard Active")
+            .setContentText("Limiters are monitoring in background")
             .setSmallIcon(applicationInfo.icon)
-            .addAction(Notification.Action.Builder(null, if (mediaLocked) "Unlock Media" else "Lock Media", mediaPendingIntent).build())
-            .addAction(Notification.Action.Builder(null, if (ringLocked) "Unlock Ring" else "Lock Ring", ringPendingIntent).build())
-            .addAction(Notification.Action.Builder(null, if (btLocked) "Unlock BT" else "Lock BT", btPendingIntent).build())
+            .addAction(Notification.Action.Builder(
+                null,
+                if (mediaEnabled) "▲ Media ON" else "▽ Media OFF",
+                mediaPendingIntent
+            ).build())
+            .addAction(Notification.Action.Builder(
+                null,
+                if (ringEnabled) "▲ Ring ON" else "▽ Ring OFF",
+                ringPendingIntent
+            ).build())
+            .addAction(Notification.Action.Builder(
+                null,
+                if (btContEnabled) "▲ BT ON" else "▽ BT OFF",
+                btPendingIntent
+            ).build())
             .setOngoing(true)
             .build()
     }
@@ -149,64 +173,114 @@ class VolumeControllerService : AccessibilityService() {
         manager.notify(NOTIFICATION_ID, buildNotification())
     }
 
+    // ------------------------------------------------------------------
+    // Action Receiver (notification button toggles)
+    // ------------------------------------------------------------------
+
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             val editor = prefs.edit()
             when (intent?.action) {
                 "ACTION_TOGGLE_MEDIA_LOCK" -> {
-                    val current = prefs.getBoolean("flutter.media_lock_enabled", false)
-                    editor.putBoolean("flutter.media_lock_enabled", !current)
+                    val current = prefs.getBoolean("flutter.media_vol_enabled", false)
+                    editor.putBoolean("flutter.media_vol_enabled", !current)
                     editor.apply()
                     updateNotification()
+                    broadcastCurrentVolumes()
                 }
                 "ACTION_TOGGLE_RING_LOCK" -> {
-                    val current = prefs.getBoolean("flutter.ring_lock_enabled", false)
-                    editor.putBoolean("flutter.ring_lock_enabled", !current)
+                    val current = prefs.getBoolean("flutter.ring_vol_enabled", false)
+                    editor.putBoolean("flutter.ring_vol_enabled", !current)
                     editor.apply()
                     updateNotification()
+                    broadcastCurrentVolumes()
                 }
-                "ACTION_TOGGLE_BT_LOCK" -> {
-                    val current = prefs.getBoolean("flutter.bt_lock_enabled", false)
-                    editor.putBoolean("flutter.bt_lock_enabled", !current)
+                "ACTION_TOGGLE_BT_CONTINUOUS_LOCK" -> {
+                    val current = prefs.getBoolean("flutter.bt_continuous_enabled", false)
+                    editor.putBoolean("flutter.bt_continuous_enabled", !current)
                     editor.apply()
                     updateNotification()
+                    broadcastCurrentVolumes()
                 }
             }
         }
     }
-    
-    // Receiver for Bluetooth & WIRED HEADSET events
+
+    // ------------------------------------------------------------------
+    // Bluetooth & Wired Headset Receiver
+    // ------------------------------------------------------------------
+
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action
-            if (action == BluetoothDevice.ACTION_ACL_CONNECTED || action == Intent.ACTION_HEADSET_PLUG) {
-                // If it's headset plug, we must verify state=1 (connected)
-                if (action == Intent.ACTION_HEADSET_PLUG) {
-                    val state = intent.getIntExtra("state", 0)
-                    if (state == 0) return // Disconnected
+            when (action) {
+                BluetoothDevice.ACTION_ACL_CONNECTED,
+                Intent.ACTION_HEADSET_PLUG -> {
+                    // For headset plug, verify state=1 (connected)
+                    if (action == Intent.ACTION_HEADSET_PLUG) {
+                        val state = intent.getIntExtra("state", 0)
+                        if (state == 0) return // Disconnected
+                    }
+                    handleBluetoothConnected()
                 }
-                
-                val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                val btLocked = prefs.getBoolean("flutter.bt_lock_enabled", false)
-                if (btLocked) {
-                    val initialVolPercent = prefs.getLong("flutter.bt_launch_volume", -1L).toInt()
-                    if (initialVolPercent != -1) {
-                        // Delay slightly to let Android register the new stream route, then clamp
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val targetValue = (initialVolPercent * maxVol) / 100
-                            val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            // Usually Bluetooth launch logic forces it down to prevent ear drum rupture
-                            if (currentVol > targetValue) {
-                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetValue, 0)
-                            }
-                        }, 500)
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    // When BT disconnects, clear startup flag if active
+                    if (btStartupActive) {
+                        btStartupActive = false
+                        startupHandler.removeCallbacks(startupRunnable)
                     }
                 }
             }
         }
     }
+
+    private fun handleBluetoothConnected() {
+        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+
+        // ---- Stage A: Startup Protection ----
+        val startupEnabled = prefs.getBoolean("flutter.bt_startup_enabled", false)
+        if (startupEnabled) {
+            // Dart's shared_preferences stores int as Long; use getLong().toInt()
+            val startupVolPercent = prefs.getLong("flutter.bt_startup_volume", 30L).toInt()
+            val durationSec = prefs.getLong("flutter.bt_startup_duration", 5L).toInt()
+
+            // Delay slightly to let Android register the new stream route
+            Handler(Looper.getMainLooper()).postDelayed({
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val targetValue = (startupVolPercent * maxVol) / 100
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetValue, 0)
+                Log.d(TAG, "BT startup: forced media volume to $startupVolPercent% ($targetValue/$maxVol)")
+
+                // Activate startup lock
+                btStartupActive = true
+
+                // Schedule release after duration
+                startupHandler.removeCallbacks(startupRunnable)
+                startupHandler.postDelayed(startupRunnable, durationSec * 1000L)
+                Log.d(TAG, "BT startup: lock active for ${durationSec}s")
+            }, 500)
+        }
+
+        // Broadcast updated states to Flutter UI
+        broadcastCurrentVolumes()
+    }
+
+    // ------------------------------------------------------------------
+    // Bluetooth Device Type Detection (for Stage B)
+    // ------------------------------------------------------------------
+
+    private fun isBluetoothAudioDeviceConnected(): Boolean {
+        val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return devices.any {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Brightness helpers
+    // ------------------------------------------------------------------
 
     private fun getMaxScreenBrightness(): Int {
         try {
@@ -230,10 +304,26 @@ class VolumeControllerService : AccessibilityService() {
         return 0
     }
 
+    private fun isAdaptiveBrightnessOn(): Boolean {
+        return try {
+            Settings.System.getInt(
+                contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            ) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Settings ContentObserver
+    // ------------------------------------------------------------------
+
     private inner class SettingsObserver(private val observerHandler: Handler) : ContentObserver(observerHandler) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             super.onChange(selfChange, uri)
-            // Debounce: wait 150ms so the system has committed the new value before we read it
+            // Debounce: wait 150ms for system to commit the new value
             observerHandler.removeCallbacksAndMessages("enforce")
             observerHandler.postAtTime({
                 checkAndEnforceLocks()
@@ -241,91 +331,143 @@ class VolumeControllerService : AccessibilityService() {
             }, "enforce", android.os.SystemClock.uptimeMillis() + 150)
         }
     }
-    
+
+    // ------------------------------------------------------------------
+    // Broadcast live volumes + lock states to Flutter UI
+    // ------------------------------------------------------------------
+
     private fun broadcastCurrentVolumes() {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+
+        fun streamPct(stream: Int): Float {
+            val max = audioManager.getStreamMaxVolume(stream)
+            return if (max > 0) (audioManager.getStreamVolume(stream).toFloat() / max) * 100f else 0f
+        }
+
         val intent = Intent("com.example.volume_controller.VOLUME_UPDATE")
-        // Live volume levels as percentages
-        intent.putExtra("music", (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) * 100)
-        intent.putExtra("ring", (audioManager.getStreamVolume(AudioManager.STREAM_RING).toFloat() / audioManager.getStreamMaxVolume(AudioManager.STREAM_RING)) * 100)
-        intent.putExtra("alarm", (audioManager.getStreamVolume(AudioManager.STREAM_ALARM).toFloat() / audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)) * 100)
-        intent.putExtra("notification", (audioManager.getStreamVolume(AudioManager.STREAM_NOTIFICATION).toFloat() / audioManager.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)) * 100)
+        intent.putExtra("music", streamPct(AudioManager.STREAM_MUSIC))
+        intent.putExtra("call", streamPct(AudioManager.STREAM_VOICE_CALL))
+        intent.putExtra("ring", streamPct(AudioManager.STREAM_RING))
+        intent.putExtra("alarm", streamPct(AudioManager.STREAM_ALARM))
+        intent.putExtra("notification", streamPct(AudioManager.STREAM_NOTIFICATION))
+
+        // Brightness percentage
         try {
             val curB = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
             val minB = getMinScreenBrightness()
             val maxB = getMaxScreenBrightness()
-            // Map the current system absolute value to a 0-100 percentage
             val pct = ((curB - minB).toFloat() / (maxB - minB).toFloat()) * 100f
             intent.putExtra("brightness", pct)
-        } catch (e: Exception) {}
-        // Lock states (so notification button toggles sync back to Flutter UI)
-        intent.putExtra("media_locked", prefs.getBoolean("flutter.media_lock_enabled", false))
-        intent.putExtra("ring_locked", prefs.getBoolean("flutter.ring_lock_enabled", false))
-        intent.putExtra("bt_locked", prefs.getBoolean("flutter.bt_lock_enabled", false))
+        } catch (e: Exception) {
+            intent.putExtra("brightness", 0f)
+        }
+
+        // Brightness adaptive mode flag
+        intent.putExtra("brightness_auto_mode", isAdaptiveBrightnessOn())
+
+        // Lock states (sync notification toggle back to Flutter)
+        intent.putExtra("media_enabled", prefs.getBoolean("flutter.media_vol_enabled", false))
+        intent.putExtra("call_enabled", prefs.getBoolean("flutter.call_vol_enabled", false))
+        intent.putExtra("ring_enabled", prefs.getBoolean("flutter.ring_vol_enabled", false))
+        intent.putExtra("alarm_enabled", prefs.getBoolean("flutter.alarm_vol_enabled", false))
+        intent.putExtra("notif_enabled", prefs.getBoolean("flutter.notif_vol_enabled", false))
+        intent.putExtra("brightness_enabled", prefs.getBoolean("flutter.brightness_enabled", false))
+        intent.putExtra("bt_startup_enabled", prefs.getBoolean("flutter.bt_startup_enabled", false))
+        intent.putExtra("bt_continuous_enabled", prefs.getBoolean("flutter.bt_continuous_enabled", false))
+
         sendBroadcast(intent)
     }
+
+    // ------------------------------------------------------------------
+    // Core Enforcement
+    // ------------------------------------------------------------------
 
     private fun checkAndEnforceLocks() {
         if (isEnforcing) return
         isEnforcing = true
         try {
-        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
 
-        fun checkStream(stream: Int, enabledKey: String, minKey: String, maxKey: String) {
-            if (prefs.getBoolean("flutter.$enabledKey", false)) {
-                val minPercent = prefs.getLong("flutter.$minKey", -1L).toInt()
-                val maxPercent = prefs.getLong("flutter.$maxKey", -1L).toInt()
-
-                if (minPercent != -1 && maxPercent != -1) {
-                    val maxVol = audioManager.getStreamMaxVolume(stream)
-                    val minValue = (minPercent * maxVol) / 100
-                    val maxValue = (maxPercent * maxVol) / 100
-                    val currentVol = audioManager.getStreamVolume(stream)
-
-                    if (currentVol < minValue) {
-                        audioManager.setStreamVolume(stream, minValue, 0)
-                    } else if (currentVol > maxValue) {
-                        audioManager.setStreamVolume(stream, maxValue, 0)
+            // ---- Volume Stream Limiters (max only) ----
+            fun enforceVolumeStream(stream: Int, enabledKey: String, maxKey: String) {
+                if (prefs.getBoolean("flutter.$enabledKey", false)) {
+                    // Dart's shared_preferences stores int as Long; use getLong().toInt()
+                    val maxPercent = prefs.getLong("flutter.$maxKey", -1L).toInt()
+                    if (maxPercent in 0..100) {
+                        val maxVol = audioManager.getStreamMaxVolume(stream)
+                        val maxValue = (maxPercent * maxVol) / 100
+                        val currentVol = audioManager.getStreamVolume(stream)
+                        if (currentVol > maxValue) {
+                            audioManager.setStreamVolume(stream, maxValue, 0)
+                        }
                     }
                 }
             }
-        }
 
-        checkStream(AudioManager.STREAM_MUSIC, "media_lock_enabled", "media_lock_min", "media_lock_max")
-        checkStream(AudioManager.STREAM_RING, "ring_lock_enabled", "ring_lock_min", "ring_lock_max")
-        checkStream(AudioManager.STREAM_ALARM, "alarm_lock_enabled", "alarm_lock_min", "alarm_lock_max")
-        checkStream(AudioManager.STREAM_NOTIFICATION, "notif_lock_enabled", "notif_lock_min", "notif_lock_max")
+            enforceVolumeStream(AudioManager.STREAM_MUSIC, "media_vol_enabled", "media_vol_max")
+            enforceVolumeStream(AudioManager.STREAM_VOICE_CALL, "call_vol_enabled", "call_vol_max")
+            enforceVolumeStream(AudioManager.STREAM_RING, "ring_vol_enabled", "ring_vol_max")
+            enforceVolumeStream(AudioManager.STREAM_NOTIFICATION, "notif_vol_enabled", "notif_vol_max")
+            enforceVolumeStream(AudioManager.STREAM_ALARM, "alarm_vol_enabled", "alarm_vol_max")
 
-        // Brightness Lock
-        if (prefs.getBoolean("flutter.brightness_min_lock_enabled", false)) {
-            val minPct = prefs.getLong("flutter.brightness_min_value", -1L).toInt()
-            val maxPct = prefs.getLong("flutter.brightness_max_value", -1L).toInt()
-            if (minPct != -1 && maxPct != -1 && Settings.System.canWrite(this)) {
-                try {
-                    // Only write manual mode if not already set, to avoid extra ContentObserver triggers
-                    val currentMode = Settings.System.getInt(contentResolver,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
-                    if (currentMode != Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
-                        Settings.System.putInt(contentResolver,
-                            Settings.System.SCREEN_BRIGHTNESS_MODE,
-                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                    }
+            // ---- Bluetooth Stage A: Startup Protection ----
+            // (active only during the startup timer window)
+            if (btStartupActive && prefs.getBoolean("flutter.bt_startup_enabled", false)) {
+                // Dart's shared_preferences stores int as Long; use getLong().toInt()
+                val startupVolPercent = prefs.getLong("flutter.bt_startup_volume", 30L).toInt()
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val maxValue = (startupVolPercent * maxVol) / 100
+                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (currentVol > maxValue) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxValue, 0)
+                }
+            }
+
+            // ---- Bluetooth Stage B: Continuous Limiter ----
+            if (prefs.getBoolean("flutter.bt_continuous_enabled", false) && isBluetoothAudioDeviceConnected()) {
+                // Dart's shared_preferences stores int as Long; use getLong().toInt()
+                val btMaxPercent = prefs.getLong("flutter.bt_continuous_max_vol", 60L).toInt()
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val maxValue = (btMaxPercent * maxVol) / 100
+                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (currentVol > maxValue) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxValue, 0)
+                    Log.d(TAG, "BT continuous: clamped media to $btMaxPercent% ($maxValue/$maxVol)")
+                }
+            }
+
+            // ---- Brightness Limiter ----
+            if (prefs.getBoolean("flutter.brightness_enabled", false) && Settings.System.canWrite(this)) {
+                // Check adaptive brightness: if AUTO mode, skip enforcement
+                if (isAdaptiveBrightnessOn()) {
+                    // Adaptive brightness is active — do NOT enforce
+                    // The Flutter UI will show a warning based on the brightness_auto_mode flag
+                    Log.d(TAG, "Brightness limiter skipped: adaptive brightness is ON")
+                } else {
+                    // Dart's shared_preferences stores int as Long; use getLong().toInt()
+                    val maxPct = prefs.getLong("flutter.brightness_max", 100L).toInt()
                     val sysMin = getMinScreenBrightness()
                     val sysMax = getMaxScreenBrightness()
-                    val range = sysMax - sysMin
-
-                    val minVal = sysMin + ((minPct * range) / 100)
-                    val maxVal = sysMin + ((maxPct * range) / 100)
-                    val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, sysMax / 2)
-                    if (cur < minVal) {
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, minVal)
-                    } else if (cur > maxVal) {
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, maxVal)
+                    val maxVal = sysMin + ((maxPct * (sysMax - sysMin)) / 100)
+                    try {
+                        val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, sysMax / 2)
+                        if (cur > maxVal) {
+                            // Force manual mode before writing
+                            Settings.System.putInt(
+                                contentResolver,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE,
+                                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                            )
+                            Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, maxVal)
+                            Log.d(TAG, "Brightness clamped: cur=$cur max=$maxVal (${maxPct}%)")
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Brightness enforcement error", e)
                     }
-                } catch (e: Exception) { Log.e("VolumeController", "Brightness error", e) }
+                }
             }
-        }
+        } catch (e: Exception) {
+            Log.e(TAG, "checkAndEnforceLocks error", e)
         } finally {
             isEnforcing = false
         }
