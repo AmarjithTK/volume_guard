@@ -179,32 +179,38 @@ class MainActivity : FlutterActivity() {
 
     private fun pushConfigToService() {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        // Flutter stores ints as Long in SharedPreferences — use safeRead helper
+        fun safeInt(key: String, default: Int): Int = try {
+            prefs.getInt(key, default)
+        } catch (_: ClassCastException) {
+            prefs.getLong(key, default.toLong()).toInt()
+        }
         val intent = Intent(this, VolumeControllerService::class.java).apply {
             action = "update_config"
             putExtra("version", System.currentTimeMillis())
             putExtra("masterEnabled", prefs.getBoolean("flutter.master_service_enabled", false))
             putExtra("mediaEnabled", prefs.getBoolean("flutter.media_vol_enabled", false))
-            putExtra("mediaMin", prefs.getInt("flutter.media_vol_min", 0))
-            putExtra("mediaMax", prefs.getInt("flutter.media_vol_max", 100))
+            putExtra("mediaMin", safeInt("flutter.media_vol_min", 0))
+            putExtra("mediaMax", safeInt("flutter.media_vol_max", 100))
             putExtra("callEnabled", prefs.getBoolean("flutter.call_vol_enabled", false))
-            putExtra("callMin", prefs.getInt("flutter.call_vol_min", 0))
-            putExtra("callMax", prefs.getInt("flutter.call_vol_max", 100))
+            putExtra("callMin", safeInt("flutter.call_vol_min", 0))
+            putExtra("callMax", safeInt("flutter.call_vol_max", 100))
             putExtra("ringEnabled", prefs.getBoolean("flutter.ring_vol_enabled", false))
-            putExtra("ringMin", prefs.getInt("flutter.ring_vol_min", 0))
-            putExtra("ringMax", prefs.getInt("flutter.ring_vol_max", 100))
+            putExtra("ringMin", safeInt("flutter.ring_vol_min", 0))
+            putExtra("ringMax", safeInt("flutter.ring_vol_max", 100))
             putExtra("notifEnabled", prefs.getBoolean("flutter.notif_vol_enabled", false))
-            putExtra("notifMin", prefs.getInt("flutter.notif_vol_min", 0))
-            putExtra("notifMax", prefs.getInt("flutter.notif_vol_max", 100))
+            putExtra("notifMin", safeInt("flutter.notif_vol_min", 0))
+            putExtra("notifMax", safeInt("flutter.notif_vol_max", 100))
             putExtra("alarmEnabled", prefs.getBoolean("flutter.alarm_vol_enabled", false))
-            putExtra("alarmMin", prefs.getInt("flutter.alarm_vol_min", 0))
-            putExtra("alarmMax", prefs.getInt("flutter.alarm_vol_max", 100))
+            putExtra("alarmMin", safeInt("flutter.alarm_vol_min", 0))
+            putExtra("alarmMax", safeInt("flutter.alarm_vol_max", 100))
             putExtra("btStartupEnabled", prefs.getBoolean("flutter.bt_startup_enabled", false))
-            putExtra("btStartupVolume", prefs.getInt("flutter.bt_startup_volume", 30))
-            putExtra("btStartupDuration", prefs.getInt("flutter.bt_startup_duration", 5))
+            putExtra("btStartupVolume", safeInt("flutter.bt_startup_volume", 30))
+            putExtra("btStartupDuration", safeInt("flutter.bt_startup_duration", 5))
             putExtra("btContinuousEnabled", prefs.getBoolean("flutter.bt_continuous_enabled", false))
-            putExtra("btContinuousMaxVol", prefs.getInt("flutter.bt_continuous_max_vol", 60))
+            putExtra("btContinuousMaxVol", safeInt("flutter.bt_continuous_max_vol", 60))
             putExtra("brightnessEnabled", prefs.getBoolean("flutter.brightness_enabled", false))
-            putExtra("brightnessMax", prefs.getInt("flutter.brightness_max", 100))
+            putExtra("brightnessMax", safeInt("flutter.brightness_max", 100))
         }
         try {
             startService(intent)

@@ -239,29 +239,38 @@ class VolumeControllerService : AccessibilityService() {
 
     private fun loadConfigFromPrefs() {
         val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        // NOTE: Flutter's shared_preferences stores int values as Long in Android.
+        // Use prefs.getLong().toInt() to avoid ClassCastException.
+        fun getInt(key: String, default: Int): Int {
+            return try {
+                prefs.getInt(key, default)
+            } catch (_: ClassCastException) {
+                prefs.getLong(key, default.toLong()).toInt()
+            }
+        }
         with(config) {
             mediaEnabled = prefs.getBoolean("flutter.media_vol_enabled", false)
-            mediaMin = prefs.getInt("flutter.media_vol_min", 0)
-            mediaMax = prefs.getInt("flutter.media_vol_max", 100)
+            mediaMin = getInt("flutter.media_vol_min", 0)
+            mediaMax = getInt("flutter.media_vol_max", 100)
             callEnabled = prefs.getBoolean("flutter.call_vol_enabled", false)
-            callMin = prefs.getInt("flutter.call_vol_min", 0)
-            callMax = prefs.getInt("flutter.call_vol_max", 100)
+            callMin = getInt("flutter.call_vol_min", 0)
+            callMax = getInt("flutter.call_vol_max", 100)
             ringEnabled = prefs.getBoolean("flutter.ring_vol_enabled", false)
-            ringMin = prefs.getInt("flutter.ring_vol_min", 0)
-            ringMax = prefs.getInt("flutter.ring_vol_max", 100)
+            ringMin = getInt("flutter.ring_vol_min", 0)
+            ringMax = getInt("flutter.ring_vol_max", 100)
             notifEnabled = prefs.getBoolean("flutter.notif_vol_enabled", false)
-            notifMin = prefs.getInt("flutter.notif_vol_min", 0)
-            notifMax = prefs.getInt("flutter.notif_vol_max", 100)
+            notifMin = getInt("flutter.notif_vol_min", 0)
+            notifMax = getInt("flutter.notif_vol_max", 100)
             alarmEnabled = prefs.getBoolean("flutter.alarm_vol_enabled", false)
-            alarmMin = prefs.getInt("flutter.alarm_vol_min", 0)
-            alarmMax = prefs.getInt("flutter.alarm_vol_max", 100)
+            alarmMin = getInt("flutter.alarm_vol_min", 0)
+            alarmMax = getInt("flutter.alarm_vol_max", 100)
             btStartupEnabled = prefs.getBoolean("flutter.bt_startup_enabled", false)
-            btStartupVolume = prefs.getInt("flutter.bt_startup_volume", 30)
-            btStartupDuration = prefs.getInt("flutter.bt_startup_duration", 5)
+            btStartupVolume = getInt("flutter.bt_startup_volume", 30)
+            btStartupDuration = getInt("flutter.bt_startup_duration", 5)
             btContinuousEnabled = prefs.getBoolean("flutter.bt_continuous_enabled", false)
-            btContinuousMaxVol = prefs.getInt("flutter.bt_continuous_max_vol", 60)
+            btContinuousMaxVol = getInt("flutter.bt_continuous_max_vol", 60)
             brightnessEnabled = prefs.getBoolean("flutter.brightness_enabled", false)
-            brightnessMax = prefs.getInt("flutter.brightness_max", 100)
+            brightnessMax = getInt("flutter.brightness_max", 100)
             masterEnabled = prefs.getBoolean("flutter.master_service_enabled", false)
         }
     }
