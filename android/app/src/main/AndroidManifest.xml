@@ -37,6 +37,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
+        <!-- NEW AccessibilityService (com.atherpulse.volumeguard) — default for new users -->
         <service
             android:name=".VolumeControllerService"
             android:enabled="true"
@@ -52,6 +53,24 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Volume Guard: monitors and enforces volume limits for user protection" />
+        </service>
+
+        <!-- Legacy AccessibilityService (com.example.volume_controller) — for existing users -->
+        <service
+            android:name="com.example.volume_controller.VolumeControllerService"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Volume Guard: monitors and enforces volume limits for user protection (legacy)" />
         </service>
 
         <receiver
