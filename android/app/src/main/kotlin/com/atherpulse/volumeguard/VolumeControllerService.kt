@@ -116,9 +116,7 @@ class VolumeControllerService : AccessibilityService() {
 
         // Action receiver (notification button toggles)
         val actionFilter = IntentFilter().apply {
-            addAction("ACTION_TOGGLE_MEDIA_LOCK")
-            addAction("ACTION_TOGGLE_RING_LOCK")
-            addAction("ACTION_TOGGLE_BT_CONTINUOUS_LOCK")
+            addAction("ACTION_TOGGLE_MASTER")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(actionReceiver, actionFilter, Context.RECEIVER_NOT_EXPORTED)
@@ -294,37 +292,34 @@ class VolumeControllerService : AccessibilityService() {
             Notification.Builder(this)
         }
 
-        val activeCount = listOf(
-            config.mediaEnabled to "Media",
-            config.callEnabled to "Call",
-            config.ringEnabled to "Ring",
-            config.brightnessEnabled to "Brt",
-            config.btContinuousEnabled to "BT"
-        ).count { it.first }
+        // Tap-to-open content intent: launches MainActivity (singleTop).
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPI = PendingIntent.getActivity(
+            this, 100,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val mediaPIntent = PendingIntent.getBroadcast(
+        // Single master toggle action.
+        val masterPIntent = PendingIntent.getBroadcast(
             this, 0,
-            Intent("ACTION_TOGGLE_MEDIA_LOCK").apply { `package` = packageName },
+            Intent("ACTION_TOGGLE_MASTER").apply { `package` = packageName },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val ringPIntent = PendingIntent.getBroadcast(
-            this, 1,
-            Intent("ACTION_TOGGLE_RING_LOCK").apply { `package` = packageName },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val btPIntent = PendingIntent.getBroadcast(
-            this, 2,
-            Intent("ACTION_TOGGLE_BT_CONTINUOUS_LOCK").apply { `package` = packageName },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        val title = if (config.masterEnabled)
+            "Volume Guard: ON — protecting your hearing"
+        else
+            "Volume Guard: OFF"
 
         return builder
-            .setContentTitle("Volume Guard Active")
-            .setContentText("$activeCount limiters enabled")
+            .setContentTitle(title)
+            .setContentText(if (config.masterEnabled) "Tap to open" else "Tap to open • Activate from button below")
             .setSmallIcon(applicationInfo.icon)
+            .setContentIntent(contentPI)
             .addAction(Notification.Action.Builder(null,
-                if (config.mediaEnabled) "▲ Media" else "▽ Media", mediaPIntent).build())
-            .addAction(Notification.Action.Builder(null,
-                if (config.ringEnabled) "▲ Ring" else "▽ Ring", ringPIntent).build())
-            .addAction(Notification.Action.Builder(null,
-                if (config.btContinuousEnabled) "▲ BT" else "▽ BT", btPIntent).build())
+                if (config.masterEnabled) "Turn OFF" else "Turn ON Background Protection",
+                masterPIntent).build())
             .setOngoing(true)
             .build()
     }
@@ -341,23 +336,20 @@ class VolumeControllerService : AccessibilityService() {
     private val actionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                "ACTION_TOGGLE_MEDIA_LOCK" -> {
-                    config.mediaEnabled = !config.mediaEnabled
-                    Log.d(TAG, "Notification toggle: mediaEnabled=${config.mediaEnabled}")
-                }
-                "ACTION_TOGGLE_RING_LOCK" -> {
-                    config.ringEnabled = !config.ringEnabled
-                    Log.d(TAG, "Notification toggle: ringEnabled=${config.ringEnabled}")
-                }
-                "ACTION_TOGGLE_BT_CONTINUOUS_LOCK" -> {
-                    config.btContinuousEnabled = !config.btContinuousEnabled
-                    Log.d(TAG, "Notification toggle: btContinuousEnabled=${config.btContinuousEnabled}")
+                "ACTION_TOGGLE_MASTER" -> {
+                    config.masterEnabled = !config.masterEnabled
+                    // Persist under the same key Dart reads so UI state stays in sync on relaunch.
+                    getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                        .edit().putBoolean("master_service_enabled", config.masterEnabled).apply()
+                    Log.d(TAG, "Notification toggle: masterEnabled=${config.masterEnabled}")
+                    checkAndEnforceLocks()
                 }
             }
             updateNotification()
             broadcastCurrentVolumes(forceSend = true)
         }
     }
+
 
     // ──────────────────────────────────────────────────────────────────────────
     // Bluetooth Receiver (ACL connect/disconnect)
@@ -399,6 +391,7 @@ class VolumeControllerService : AccessibilityService() {
     }
 
     private fun handleBluetoothConnected() {
+        if (!config.masterEnabled) return
         if (!config.btStartupEnabled) return
         Log.d(TAG, "BT connected — starting startup protection (${config.btStartupVolume}% for ${config.btStartupDuration}s)")
 
@@ -492,7 +485,7 @@ class VolumeControllerService : AccessibilityService() {
         val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS)
         val minB = getMinBrightness()
         val maxB = getMaxBrightness()
-        ((cur - minB).toFloat() / (maxB - minB).toFloat()) * 100f
+        if (maxB > minB) ((cur - minB).toFloat() / (maxB - minB).toFloat()) * 100f else 0f
     } catch (_: Exception) { 0f }
 
     private fun broadcastCurrentVolumes(forceSend: Boolean = false) {
@@ -512,13 +505,12 @@ class VolumeControllerService : AccessibilityService() {
         lastAlarmVol = alarm; lastNotifVol = notif; lastBrightness = brightness
 
         val intent = Intent(VOLUME_UPDATE_ACTION).apply {
+            `package` = packageName
             putExtra("music", music)
             putExtra("call", call)
             putExtra("ring", ring)
             putExtra("alarm", alarm)
             putExtra("notification", notif)
-            putExtra("brightness", brightness)
-            putExtra("brightness_auto_mode", isAdaptiveBrightness())
             putExtra("media_enabled", config.mediaEnabled)
             putExtra("call_enabled", config.callEnabled)
             putExtra("ring_enabled", config.ringEnabled)
@@ -527,6 +519,7 @@ class VolumeControllerService : AccessibilityService() {
             putExtra("brightness_enabled", config.brightnessEnabled)
             putExtra("bt_startup_enabled", config.btStartupEnabled)
             putExtra("bt_continuous_enabled", config.btContinuousEnabled)
+            putExtra("master_enabled", config.masterEnabled)
         }
         sendBroadcast(intent)
     }
@@ -536,17 +529,22 @@ class VolumeControllerService : AccessibilityService() {
     // ──────────────────────────────────────────────────────────────────────────
 
     private fun checkAndEnforceLocks() {
+        if (!config.masterEnabled) return
         if (isEnforcing) return
         isEnforcing = true
         try {
             // Read from in-memory config (instant, no disk I/O)
             val cfg = config
 
+            fun bounded(value: Int): Int = value.coerceIn(0, 100)
+
             fun enforceStream(stream: Int, enabled: Boolean, minPct: Int, maxPct: Int) {
                 if (!enabled) return
                 val maxVol = audioManager.getStreamMaxVolume(stream)
-                val minVal = (minPct * maxVol) / 100
-                val maxVal = (maxPct * maxVol) / 100
+                val minPercent = bounded(minPct)
+                val maxPercent = bounded(maxPct).coerceAtLeast(minPercent)
+                val minVal = (minPercent * maxVol) / 100
+                val maxVal = (maxPercent * maxVol) / 100
                 val cur = audioManager.getStreamVolume(stream)
                 if (cur < minVal) audioManager.setStreamVolume(stream, minVal, 0)
                 else if (cur > maxVal) audioManager.setStreamVolume(stream, maxVal, 0)

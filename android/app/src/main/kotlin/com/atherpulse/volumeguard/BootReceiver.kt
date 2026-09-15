@@ -39,8 +39,11 @@ class BootReceiver : BroadcastReceiver() {
     private fun isAccessibilityServiceEnabled(context: Context): Boolean {
         val enabledServices = Settings.Secure.getString(
             context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )
-        return enabledServices?.contains("${context.packageName}/.VolumeControllerService") == true
+        ) ?: return false
+        // Android stores "packageName/com.atherpulse.volumeguard.VolumeControllerService";
+        // matching on the fully-qualified class name avoids the "/." vs "/com." substring mismatch.
+        val fqn = "${context.packageName}.VolumeControllerService"
+        return enabledServices.split(':').any { it.contains(fqn) }
     }
 
     private fun pushConfigToService(context: Context) {

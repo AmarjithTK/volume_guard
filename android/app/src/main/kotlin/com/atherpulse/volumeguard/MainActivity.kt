@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
     
     private var eventSink: EventChannel.EventSink? = null
     private var volumeReceiver: BroadcastReceiver? = null
+    private var receiverRegistered = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -36,13 +37,6 @@ class MainActivity : FlutterActivity() {
                         // User needs to enable accessibility service first
                         result.success(false)
                     }
-                }
-                "stopService" -> {
-                    // AccessibilityService can't be stopped programmatically;
-                    // guide user to disable it in settings
-                    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    startActivity(intent)
-                    result.success(null)
                 }
                 "updateLimiterConfig" -> {
                     val data = call.arguments as? Map<*, *>
@@ -78,7 +72,8 @@ class MainActivity : FlutterActivity() {
                     try {
                         startService(intent)
                     } catch (e: Exception) {
-                        // Service may not be running if accessibility is off — that's ok
+                        result.error("CONFIG_UPDATE_FAILED", "Could not deliver limiter configuration", e.message)
+                        return@setMethodCallHandler
                     }
                     result.success(null)
                 }
@@ -123,6 +118,31 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(null)
                 }
+                "setBrightness" -> {
+                    val pct = (call.arguments as? Number)?.toInt() ?: -1
+                    if (pct < 0 || pct > 100) {
+                        result.error("BAD_ARG", "brightness percent must be 0-100", null)
+                        return@setMethodCallHandler
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(this)) {
+                        result.error("NO_WRITE_SETTINGS", "Write Settings permission required", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        // Switch to manual mode so the requested value sticks.
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                        // Scale the 0-100 percent onto the device's real range
+                        // (255 on most devices, 4095 on some modern panels).
+                        val sysMin = getMinBrightness()
+                        val sysMax = getMaxBrightness()
+                        val value = sysMin + ((pct * (sysMax - sysMin)) / 100)
+                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, value)
+                        result.success(pct)
+                    } catch (e: Exception) {
+                        result.error("SET_BRIGHTNESS_FAILED", e.message, null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -148,9 +168,9 @@ class MainActivity : FlutterActivity() {
                                 "notif_enabled" to intent?.getBooleanExtra("notif_enabled", false),
                                 "brightness_enabled" to intent?.getBooleanExtra("brightness_enabled", false),
                                 "bt_startup_enabled" to intent?.getBooleanExtra("bt_startup_enabled", false),
-                                "bt_continuous_enabled" to intent?.getBooleanExtra("bt_continuous_enabled", false)
+                                "bt_continuous_enabled" to intent?.getBooleanExtra("bt_continuous_enabled", false),
+                                "master_enabled" to intent?.getBooleanExtra("master_enabled", false),
                             )
-                            eventSink?.success(map)
                         }
                     }
                     val filter = IntentFilter("com.atherpulse.volumeguard.VOLUME_UPDATE")
@@ -159,10 +179,14 @@ class MainActivity : FlutterActivity() {
                     } else {
                         registerReceiver(volumeReceiver, filter)
                     }
+                    receiverRegistered = true
                 }
 
                 override fun onCancel(arguments: Any?) {
-                    volumeReceiver?.let { unregisterReceiver(it) }
+                    if (receiverRegistered) {
+                        volumeReceiver?.let { unregisterReceiver(it) }
+                        receiverRegistered = false
+                    }
                     volumeReceiver = null
                     eventSink = null
                 }
@@ -170,11 +194,32 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    private fun getMinBrightness(): Int {
+        try {
+            val res = android.content.res.Resources.getSystem()
+            val id = res.getIdentifier("config_screenBrightnessSettingMinimum", "integer", "android")
+            if (id != 0) return res.getInteger(id)
+        } catch (_: Exception) {}
+        return 0
+    }
+
+    private fun getMaxBrightness(): Int {
+        try {
+            val res = android.content.res.Resources.getSystem()
+            val id = res.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+            if (id != 0) return res.getInteger(id)
+        } catch (_: Exception) {}
+        return 255
+    }
+
     private fun isAccessibilityServiceEnabled(): Boolean {
         val enabledServices = Settings.Secure.getString(
             contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        )
-        return enabledServices?.contains("$packageName/.VolumeControllerService") == true
+        ) ?: return false
+        // Android stores "packageName/com.atherpulse.volumeguard.VolumeControllerService";
+        // matching on the fully-qualified class name substring avoids the "/." vs "/com." mismatch.
+        val fqn = "$packageName.VolumeControllerService"
+        return enabledServices.split(':').any { it.contains(fqn) }
     }
 
     private fun pushConfigToService() {

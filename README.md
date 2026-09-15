@@ -25,12 +25,38 @@ Dependencies:
 ```bash
 flutter pub get
 
-# To build standard unified APK
+# To build standard unified APK (works on 32-bit AND 64-bit Android devices)
 flutter build apk
 
 # To build optimized Split-ABI APKs for reduced file sizes
 flutter build apk --split-per-abi
 ```
+
+### ⚠️ "App not installed" troubleshooting
+
+If the APK refuses to install even though the architecture looks right, check these in order:
+
+1. **32-bit vs 64-bit OS — the #1 gotcha.** Many ARMv8a devices (especially budget
+   tablets/TV boxes) run a **32-bit Android OS** even though the CPU is 64-bit.
+   The `app-arm64-v8a-release.apk` will NOT install there (`INSTALL_FAILED_NO_MATCHING_ABIS`).
+   **Fix:** install `app-armeabi-v7a-release.apk`, or just use the universal
+   `app-release.apk` which contains all ABIs.
+   To check your device: `adb shell getprop ro.product.cpu.abi` should print
+   `arm64-v8a` (64-bit) or `armeabi-v7a` (32-bit).
+
+2. **Android version too old.** This app requires **Android 7.0 (API 24)+**
+   (Flutter's current minimum). On Android 5.x/6.x it will not install
+   (`INSTALL_FAILED_OLDER_SDK`).
+
+3. **Signature conflict when upgrading over an old install.** Older builds were
+   signed with throwaway keys (each GitHub Actions run generated a new one), so
+   an APK from GitHub Releases and a locally built APK can never be installed
+   over each other. **Fix:** uninstall the old Volume Guard once, then install.
+   All builds now share one stable release keystore (checked into the repo), so
+   future upgrades work across local builds and CI.
+
+To see the real error instead of the generic message, install over ADB:
+`adb install -r app-arm64-v8a-release.apk` and read the `INSTALL_FAILED_*` code.
 
 ## 🔄 GitHub Actions Deployment
 
