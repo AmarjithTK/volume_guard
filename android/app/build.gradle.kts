@@ -8,10 +8,11 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Stable release signing config read from android/key.properties (checked into
-// the repo on purpose). Local builds and the GitHub Actions CI must sign with
-// the SAME key, otherwise an APK built in one place can never be installed
-// over an APK built in the other ("App not installed" /
+// Stable release signing config read from android/key.properties (kept out of
+// git — local file or CI secret, see key.properties.example). Local builds and
+// the GitHub Actions CI must sign with the SAME key, otherwise an APK built in
+// one place can never be installed over an APK built in the other
+// ("App not installed" /
 // INSTALL_FAILED_UPDATE_INCOMPATIBLE).
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
