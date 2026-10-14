@@ -340,7 +340,7 @@ class VolumeControllerService : AccessibilityService() {
                     config.masterEnabled = !config.masterEnabled
                     // Persist under the same key Dart reads so UI state stays in sync on relaunch.
                     getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-                        .edit().putBoolean("master_service_enabled", config.masterEnabled).apply()
+                        .edit().putBoolean("flutter.master_service_enabled", config.masterEnabled).apply()
                     Log.d(TAG, "Notification toggle: masterEnabled=${config.masterEnabled}")
                     checkAndEnforceLocks()
                 }
@@ -412,7 +412,10 @@ class VolumeControllerService : AccessibilityService() {
 
     private fun isBluetoothDeviceType(device: AudioDeviceInfo): Boolean {
         return device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-               device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+               device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+               device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+               device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+               device.type == AudioDeviceInfo.TYPE_HEARING_AID
     }
 
     private fun isBluetoothAudioConnected(): Boolean {
@@ -511,6 +514,8 @@ class VolumeControllerService : AccessibilityService() {
             putExtra("ring", ring)
             putExtra("alarm", alarm)
             putExtra("notification", notif)
+            putExtra("brightness", brightness)
+            putExtra("brightness_auto_mode", isAdaptiveBrightness())
             putExtra("media_enabled", config.mediaEnabled)
             putExtra("call_enabled", config.callEnabled)
             putExtra("ring_enabled", config.ringEnabled)

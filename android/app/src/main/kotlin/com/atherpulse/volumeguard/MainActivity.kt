@@ -171,6 +171,7 @@ class MainActivity : FlutterActivity() {
                                 "bt_continuous_enabled" to intent?.getBooleanExtra("bt_continuous_enabled", false),
                                 "master_enabled" to intent?.getBooleanExtra("master_enabled", false),
                             )
+                            eventSink?.success(map)
                         }
                     }
                     val filter = IntentFilter("com.atherpulse.volumeguard.VOLUME_UPDATE")

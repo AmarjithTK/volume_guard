@@ -164,7 +164,8 @@ class _VolumeHomePageState extends State<VolumeHomePage>
   }
 
   Future<void> _pushConfigToService() async {
-    _configVersion++;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _configVersion = now > _configVersion ? now : _configVersion + 1;
     final s = _state;
     try {
       await _channel.invokeMethod('updateLimiterConfig', {
