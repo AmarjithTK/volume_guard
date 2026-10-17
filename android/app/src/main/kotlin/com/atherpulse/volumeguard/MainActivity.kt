@@ -43,7 +43,7 @@ class MainActivity : FlutterActivity() {
                     val intent = Intent(this, VolumeControllerService::class.java).apply {
                         action = "update_config"
                         if (data != null) {
-                            putExtra("version", (data["version"] as? Int)?.toLong() ?: 0L)
+                            putExtra("version", (data["version"] as? Number)?.toLong() ?: 0L)
                             putExtra("masterEnabled", data["masterEnabled"] as? Boolean ?: false)
                             putExtra("mediaEnabled", data["mediaEnabled"] as? Boolean ?: false)
                             putExtra("mediaMin", data["mediaMin"] as? Int ?: 0)

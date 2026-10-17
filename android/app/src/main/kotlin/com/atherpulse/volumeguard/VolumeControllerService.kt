@@ -548,7 +548,7 @@ class VolumeControllerService : AccessibilityService() {
                 val maxVol = audioManager.getStreamMaxVolume(stream)
                 val minPercent = bounded(minPct)
                 val maxPercent = bounded(maxPct).coerceAtLeast(minPercent)
-                val minVal = (minPercent * maxVol) / 100
+                val minVal = (minPercent * maxVol + 99) / 100
                 val maxVal = (maxPercent * maxVol) / 100
                 val cur = audioManager.getStreamVolume(stream)
                 if (cur < minVal) audioManager.setStreamVolume(stream, minVal, 0)
